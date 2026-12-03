@@ -67,12 +67,12 @@ const TITLE_FIELDS = ['sigunguCd', 'platPlc', 'newPlatPlc', 'bldNm', 'dongNm', '
 async function titlePage(sigungu, bjdong, pageNo, tries = 0) {
   const q = new URLSearchParams({ sigunguCd: sigungu, bjdongCd: bjdong, numOfRows: '100', pageNo: String(pageNo), _type: 'json' })
   const res = await fetch(`/datago/1613000/BldRgstHubService/getBrTitleInfo?${q}`)
-  // 초당 호출 제한(429): 잠깐 쉬었다가 다시
-  if (res.status === 429 && tries < 5) {
+  const text = await res.text()
+  // 초당 호출 제한: 429 로 오기도 하고, 다른 상태코드에 PER_SECOND 오류 본문으로 오기도 한다 → 잠깐 쉬었다가 다시
+  if ((res.status === 429 || text.includes('PER_SECOND')) && tries < 5) {
     await new Promise((r) => setTimeout(r, 500 * 2 ** tries))
     return titlePage(sigungu, bjdong, pageNo, tries + 1)
   }
-  const text = await res.text()
   let body
   try { body = JSON.parse(text).response.body } catch { throw new Error(`건축물대장 응답 오류: ${text.slice(0, 200)}`) }
   const items = [].concat(body.items?.item ?? []).map((it) => Object.fromEntries(TITLE_FIELDS.map((k) => [k, it[k]])))

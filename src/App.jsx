@@ -146,10 +146,10 @@ export default function App() {
           <button onClick={noFocus(() => setPilot('avatar'))} style={btn(pilot === 'avatar')}>아바타</button>
           <button onClick={noFocus(() => setPilot('car'))} style={btn(pilot === 'car')}>자동차</button>
         </div>
-        {!pilot && <div style={{ opacity: 0.7, fontSize: 12 }}>건물을 클릭하면 건축물대장 정보를 봅니다 · 드론/아바타는 지금 보는 곳에서, 자동차는 가장 가까운 도로에서 시작</div>}
+        {!pilot && <div style={{ opacity: 0.7, fontSize: 12 }}>건물을 클릭하면 건축물대장 정보를 봅니다 · 드론·아바타·자동차는 범어네거리에서 시작 · R 키나 리스폰 버튼으로 되돌아옴</div>}
       </div>
       {selected && !pilot && <BuildingInfo {...selected} panel={panel} />}
-      {pilot && <Hud panel={panel} pilot={pilot} />}
+      {pilot && <Hud panel={panel} pilot={pilot} onRespawn={() => world?.respawn()} />}
     </>
   )
 }
@@ -182,7 +182,7 @@ const HELP = {
   avatar: 'W/S 앞뒤 · A/D 옆걸음 · Q/E(←/→) 회전 · Shift 달리기 · Space 점프 · 건물·차에 부딪히면 튕겨남',
   car: 'W 가속 · S 브레이크/후진 · A/D 조향 · Space 핸드브레이크(드리프트) · Shift 부스터 · 최고 320(부스터 380) km/h',
 }
-function Hud({ panel, pilot }) {
+function Hud({ panel, pilot, onRespawn }) {
   const { speed, alt, hits, bump, boost = 0, boosting, drift } = useStore((s) => s.hud)
   const [steerSens, setSteerSens] = useStore(useShallow((s) => [s.steerSens, s.setSteerSens]))
   return (
@@ -204,7 +204,12 @@ function Hud({ panel, pilot }) {
           {steerSens.toFixed(1)}×
         </label>
       )}
-      <div style={{ opacity: 0.8 }}>{HELP[pilot]}</div>
+      <div style={{ opacity: 0.8 }}>{HELP[pilot]} · R 리스폰</div>
+      {/* 클릭 뒤 포커스를 빼야 Space 가 버튼을 다시 누르지 않는다 */}
+      <button onClick={(e) => { e.currentTarget.blur(); onRespawn() }}
+        style={{ marginTop: 6, padding: '4px 12px', font: 'inherit', fontWeight: 700, borderRadius: 6, border: 0, cursor: 'pointer', background: '#3a3f45', color: '#fff' }}>
+        리스폰 (범어네거리)
+      </button>
     </div>
   )
 }

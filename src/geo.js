@@ -14,6 +14,8 @@ const S2 = Math.sin(CENTER[1] * D) ** 2
 const KX = (R / Math.sqrt(1 - E2 * S2)) * Math.cos(CENTER[1] * D) * D
 const KY = ((R * (1 - E2)) / (1 - E2 * S2) ** 1.5) * D
 export const project = (lon, lat) => [(lon - CENTER[0]) * KX, (lat - CENTER[1]) * KY] // [동쪽 m, 북쪽 m]
+// 시작·리스폰 지점: 범어네거리(달구벌대로 × 동대구로, OSM 교차 노드 4개의 중심)
+export const START = project(128.62619, 35.85905)
 
 // bbox 의 로컬 좌표 [서 m, 남 m, 폭, 높이]
 const [W0, S0] = project(BBOX.west, BBOX.south)

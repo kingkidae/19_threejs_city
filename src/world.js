@@ -5,7 +5,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js'
 import { TilesRenderer, WGS84_ELLIPSOID } from '3d-tiles-renderer/three'
 import { GLTFExtensionsPlugin } from '3d-tiles-renderer/three/plugins'
-import { BBOX, CENTER, FRAME } from './geo.js'
+import { BBOX, CENTER, FRAME, START } from './geo.js'
 import { stepDrone, createDroneMesh } from './drone.js'
 import { stepAvatar, createAvatarMesh } from './avatar.js'
 import { collide } from './collide.js'
@@ -53,8 +53,9 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
   const scene = new THREE.Scene()
   scene.fog = new THREE.Fog('#c3cfdb', 3000, 14000)
   const camera = new THREE.PerspectiveCamera(45, el.clientWidth / el.clientHeight, 0.5, 30000)
-  camera.position.set(900, 650, 1100)
+  camera.position.set(START[0] + 450, 330, -START[1] + 550)
   const controls = new OrbitControls(camera, renderer.domElement)
+  controls.target.set(START[0], 0, -START[1]) // 처음엔 범어네거리를 본다
   controls.maxPolarAngle = Math.PI / 2.05
   controls.enableDamping = true
   controls.minDistance = 15
@@ -124,9 +125,13 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
   })
   tiles.addEventListener('load-error', ({ error, url }) => onTiles({ error: `${error?.message ?? error} (${url})` }))
   tiles.group.matrixAutoUpdate = false
-  // ground: 로컬 y=0 의 해발고도(m). vworld 타일 높이는 지형(해발)과 같은 기준이라 그대로 뺀다
+  // ground: 로컬 y=0 의 해발고도(m). vworld 타일 높이는 지형(해발)과 같은 기준이라 그대로 빼되,
+  // 지형(SRTM)이 도시에서 실제보다 높게 잡혀 건물 바닥이 땅에 묻힌다: bbox 9구역 실측 바닥-지형 중앙값 -2.3~-4.6m.
+  // 떠 보이는 것보다 살짝 묻히는 게 덜 어색해 중앙값보다 조금 적게 올린다
+  // shortcut: 전역 상수 보정이라 구역별 ±1.5m 차이는 남는다, 실제 DEM(지표면 고도)을 쓰게 되면 0 으로
+  const TILE_LIFT = 3
   const placeTiles = (ground) => {
-    const enu = WGS84_ELLIPSOID.getEastNorthUpFrame(CENTER[1] * D, CENTER[0] * D, ground, new THREE.Matrix4())
+    const enu = WGS84_ELLIPSOID.getEastNorthUpFrame(CENTER[1] * D, CENTER[0] * D, ground - TILE_LIFT, new THREE.Matrix4())
     tiles.group.matrix.makeRotationX(-Math.PI / 2).multiply(enu.invert())
     tiles.group.matrixWorldNeedsUpdate = true
   }
@@ -184,8 +189,7 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
   let shake = 0, hits = 0
   const setPilot = (kind) => {
     if (kind === pilot) return
-    const was = pilot
-    if (was) controls.target.copy(state.pos)
+    if (pilot) controls.target.copy(state.pos) // 지도 보기로 돌아가면 있던 곳을 본다
     pilot = kind
     keys.clear()
     drone.group.visible = kind === 'drone'
@@ -194,13 +198,13 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
     controls.enabled = !kind
     camera.fov = 45
     camera.updateProjectionMatrix()
-    if (!kind) return
-    if (!was) {
-      const dir = controls.target.clone().sub(camera.position)
-      state.yaw = Math.atan2(-dir.x, -dir.z)
-    }
-    const g = heightAt(controls.target.x, -controls.target.z)
-    state.pos.copy(controls.target).setY(kind === 'drone' ? g + 120 : g)
+    if (kind) spawn(kind)
+  }
+  // 범어네거리에서 (다시) 시작한다: 선택할 때와 리스폰(R) 때
+  const spawn = (kind) => {
+    const g = heightAt(START[0], START[1])
+    state.pos.set(START[0], kind === 'drone' ? g + 120 : g, -START[1])
+    state.yaw = 0 // 북쪽(동대구로 방향)
     state.vel.set(0, 0, 0)
     state.stun = 0
     state.onGround = true
@@ -222,6 +226,7 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
     camera.position.copy(state.pos).add(new THREE.Vector3(...BODY[kind].cam).applyAxisAngle(UP, state.yaw))
   }
   const onKey = (down) => (ev) => {
+    if (pilot && down && ev.code === 'KeyR' && !ev.repeat) return spawn(pilot)
     if (!pilot || !DRONE_KEYS.includes(ev.code)) return
     ev.preventDefault()
     if (down) keys.add(ev.code)
@@ -362,6 +367,7 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
     },
     setColliders: (grid) => { colliders = grid },
     setSteerSens: (v) => { steerSens = v },
+    respawn: () => { if (pilot) spawn(pilot) },
     setMode: (m) => { mode = m; applyMode() },
     setAerial(canvas) {
       const tex = new THREE.CanvasTexture(canvas)

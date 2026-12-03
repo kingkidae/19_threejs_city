@@ -1,0 +1,7 @@
+{
+  "rewrites": [
+    { "source": "/vworld/:path*", "destination": "/api/proxy?svc=vworld&path=:path*" },
+    { "source": "/aerial/:path*", "destination": "/api/proxy?svc=aerial&path=:path*" },
+    { "source": "/datago/:path*", "destination": "/api/proxy?svc=datago&path=:path*" }
+  ]
+}
