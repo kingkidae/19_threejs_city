@@ -18,15 +18,16 @@ const TILESET = 'https://cdn.vworld.kr/TDServer/services/map4/TG9EMw.json'
 const D = Math.PI / 180
 const DRONE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'Space', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']
 
-// 3D 타일 중 범어동 bbox 와 겹치는 것만 받는다 (나머지는 지형·항공사진이 없어 허공에 뜬다)
-const bboxMask = {
+// 3D 타일 중 범어동 bbox 와 겹치는 것만 받는다 (나머지는 지형·항공사진이 없어 허공에 뜬다).
+// 플러그인 객체는 타일셋 하나에만 붙일 수 있어 월드마다 새로 만든다(개발 중 핫리로드로 월드가 다시 생긴다)
+const bboxMask = () => ({
   calculateTileViewError(tile, target) {
     const r = tile.boundingVolume?.region
     if (!r || !(r[2] < BBOX.west * D || r[0] > BBOX.east * D || r[3] < BBOX.south * D || r[1] > BBOX.north * D)) return false
     target.inView = false
     return true
   },
-}
+})
 
 const disposeTree = (obj, keep) => obj.traverse((o) => {
   o.geometry?.dispose()
@@ -112,7 +113,7 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
   const ktx = new KTX2Loader().setTranscoderPath('/basis/').detectSupport(renderer)
   const draco = new DRACOLoader().setDecoderPath('/draco/')
   tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco, ktxLoader: ktx }))
-  tiles.registerPlugin(bboxMask)
+  tiles.registerPlugin(bboxMask())
   tiles.setCamera(camera)
   tiles.setResolutionFromRenderer(camera, renderer)
   let loaded = 0
