@@ -1,0 +1,24 @@
+{
+  "name": "beomeo-3d",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test src/",
+    "postinstall": "node -e \"const fs=require('fs');fs.cpSync('node_modules/three/examples/jsm/libs/draco/gltf','public/draco',{recursive:true});fs.cpSync('node_modules/three/examples/jsm/libs/basis','public/basis',{recursive:true})\""
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.108.4",
+    "3d-tiles-renderer": "^0.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.1"
+  }
+}
