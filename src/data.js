@@ -1,4 +1,4 @@
-import { BBOX, mercTiles, splitTile, wmtsTiles } from './geo.js'
+import { BBOX, mercTiles, splitTile, wmtsTiles, toGround } from './geo.js'
 
 // ── 건물: 국토교통부 GIS건물통합정보 (data.go.kr 15123970 → vworld WFS getBldgisSpceWFS, 레이어 dt_d010)
 async function fetchTile(tile, depth = 0) {
@@ -145,10 +145,12 @@ export async function loadTerrain() {
   const canvas = await loadTiles((z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`, 14)
   const { width: w, height: h } = canvas
   const px = canvas.getContext('2d').getImageData(0, 0, w, h).data
-  const data = new Float32Array(w * h)
+  const raw = new Float32Array(w * h)
+  for (let i = 0; i < raw.length; i++) raw[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768
+  // 한국 구간은 SRTM(표면모델)이라 고층 건물이 언덕처럼 솟는다(범어네거리). z14 한 칸 ≈ 7.7m → 반경 6칸(≈46m)으로 깎는다
+  const data = toGround(raw, w, h, 6, 4)
   let min = Infinity, max = -Infinity
   for (let i = 0; i < data.length; i++) {
-    data[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768
     min = Math.min(min, data[i])
     max = Math.max(max, data[i])
   }
@@ -194,3 +196,11 @@ export async function fetchRoadAreas() {
 // 차로폭 근사치(m)
 const WIDTH = { motorway: 24, trunk: 22, primary: 20, secondary: 15, tertiary: 12, residential: 7, unclassified: 6, service: 4 }
 export const roadWidth = (type) => WIDTH[type.replace('_link', '')] ?? 2.5
+// 도로 면 높이(지형 위 m). 차량은 이 위에 올린다
+export const ROAD_TOP = 0.14
+export const isOneway = (tags) => ['yes', '1', '-1'].includes(tags.oneway) || tags.junction === 'roundabout'
+// 차로 하나의 폭: 한 방향 폭(양방향은 절반)을 3.25m 안팎 차로로 나눈다
+export const laneWidth = (width, oneway) => {
+  const side = oneway ? width : width / 2
+  return side / Math.max(1, Math.floor(side / 3.25))
+}

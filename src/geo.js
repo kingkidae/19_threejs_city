@@ -80,6 +80,32 @@ export function wmtsTiles(z, b = BBOX) {
   return { width: (X1 - X0) * scale, height: (Y1 - Y0) * scale, tiles }
 }
 
+// DSM(건물·수관 높이가 섞인 표면) → 지면 근사. 형태학적 열림(최솟값 r → 최댓값 r)으로 폭 2r 보다 좁은 솟음(건물)을
+// 깎고, 상자 블러 2번으로 매끈하게. 폭이 넓은 언덕은 남는다. data 는 Float32Array(w*h)
+export function toGround(data, w, h, r, blur) {
+  const pass = (src, horiz, k, fn) => {
+    const out = new Float32Array(src.length)
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        let acc = fn === 'mean' ? 0 : src[y * w + x], cnt = 0
+        for (let d = -k; d <= k; d++) {
+          const xx = horiz ? Math.min(w - 1, Math.max(0, x + d)) : x
+          const yy = horiz ? y : Math.min(h - 1, Math.max(0, y + d))
+          const v = src[yy * w + xx]
+          if (fn === 'min') acc = Math.min(acc, v)
+          else if (fn === 'max') acc = Math.max(acc, v)
+          else { acc += v; cnt++ }
+        }
+        out[y * w + x] = fn === 'mean' ? acc / cnt : acc
+      }
+    return out
+  }
+  let g = data
+  for (const fn of ['min', 'max']) g = pass(pass(g, true, r, fn), false, r, fn)
+  for (let i = 0; i < 2; i++) g = pass(pass(g, true, blur, 'mean'), false, blur, 'mean')
+  return g
+}
+
 // bbox 에 맞춘 격자(grid: {data, w, h}, 0행=북쪽)를 로컬 좌표(동 m, 북 m)에서 이중선형 보간. 범위 밖은 가장자리 값.
 export function makeSampler({ data, w, h }, [w0, s0, W, H]) {
   return (e, n) => {

@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { project } from './geo.js'
-import { roadWidth } from './data.js'
+import { roadWidth, isOneway, laneWidth, ROAD_TOP } from './data.js'
 
 // ── 도로 그래프 (OSM way 의 node id 로 연결, 우측통행)
 const DRIVE = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?$/
@@ -17,8 +17,7 @@ export function buildGraph(elements) {
   }
   for (const w of elements) {
     if (w.type !== 'way' || !DRIVE.test(w.tags?.highway ?? '') || !w.nodes) continue
-    const ow = w.tags.oneway
-    const oneway = ow === 'yes' || ow === '1' || ow === '-1' || w.tags.junction === 'roundabout'
+    const oneway = isOneway(w.tags)
     const width = roadWidth(w.tags.highway)
     const major = MAJOR.test(w.tags.highway)
     for (let i = 0; i < w.nodes.length - 1; i++) {
@@ -33,7 +32,7 @@ export function buildGraph(elements) {
         to.inn.push(e)
         edges.push(e)
       }
-      if (ow === '-1') add(b, a)
+      if (w.tags.oneway === '-1') add(b, a)
       else {
         add(a, b)
         if (!oneway) add(b, a)
@@ -163,8 +162,23 @@ export function stepVehicles(vehicles, graph, dt, t, obstacles = [], rnd = Math.
 // 차량 위치(로컬 동·북 m): 진행 방향 오른쪽으로 차로 중앙만큼 비켜선다
 export function posOf(c) {
   const { from, dir, width, oneway } = c.edge
-  const off = (oneway ? 0 : Math.min(width / 4, 3)) + c.lateral
+  const off = width / 2 - laneWidth(width, oneway) / 2 + c.lateral // 가장 오른쪽 차로 중앙(도로에 그린 차선과 맞춘다)
   return [from.p[0] + dir[0] * c.s + dir[1] * off, from.p[1] + dir[1] * c.s - dir[0] * off]
+}
+
+// 점(e, n)에서 가장 가까운 차도 위 한 점과 그 방향(yaw). 우측 차로 중앙에 세운다
+export function nearestRoad(graph, e, n) {
+  let best = null, bd = Infinity
+  for (const edge of graph.edges) {
+    if (edge.len < 10) continue
+    const [fe, fn] = edge.from.p
+    const s = Math.max(2, Math.min(edge.len - 2, (e - fe) * edge.dir[0] + (n - fn) * edge.dir[1]))
+    const c = { edge, s, lateral: 0 }
+    const [pe, pn] = posOf(c)
+    const d = Math.hypot(pe - e, pn - n)
+    if (d < bd) { bd = d; best = { e: pe, n: pn, yaw: Math.atan2(-edge.dir[0], edge.dir[1]) } }
+  }
+  return best
 }
 
 // ── 메시
@@ -256,7 +270,7 @@ export function createTraffic(graph, heightAt, counts = { car: 100, bus: 20, mot
           let d = target - c.yaw
           d = Math.atan2(Math.sin(d), Math.cos(d))
           c.yaw += d * Math.min(1, dt * 8) // 꺾을 때 부드럽게
-          dummy.position.set(e, heightAt(e, n), -n)
+          dummy.position.set(e, heightAt(e, n) + ROAD_TOP, -n)
           dummy.rotation.set(0, c.yaw, 0)
           dummy.updateMatrix()
           mesh.setMatrixAt(i, dummy.matrix)
@@ -285,6 +299,7 @@ export function createTraffic(graph, heightAt, counts = { car: 100, bus: 20, mot
         })
       })
     },
+    nearestRoad: (e, n) => nearestRoad(graph, e, n),
     stats: () => ({ car: counts.car, bus: counts.bus, moto: counts.moto, signals: graph.signals.length, heads: heads.length }),
   }
 }

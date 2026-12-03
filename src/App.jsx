@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Group } from 'three'
 import { BBOX, FRAME, inRing, makeSampler } from './geo.js'
 import { buildingDims, matchTitles } from './data.js'
-import { buildingMeshes, footprints, baseOf, osmRoadMesh, roadAreaMesh, outlineMesh } from './meshes.js'
+import { buildingMeshes, footprints, baseOf, osmRoadMesh, roadAreaMesh, outlineMesh, roadShapes } from './meshes.js'
 import { placeTrees, createTrees } from './trees.js'
 import { createWorld } from './world.js'
 import { buildGraph, createTraffic } from './traffic.js'
@@ -18,7 +18,7 @@ export default function App() {
   const mount = useRef()
   const [world, setWorld] = useState(null)
   // hud 는 구독하지 않는다 (아래 Hud 컴포넌트만)
-  const { pilot, setPilot, mode, setMode, pick, tiles } = useStore(useShallow(({ hud, setHud, ...rest }) => rest))
+  const { pilot, setPilot, mode, setMode, pick, tiles, panelOpen, togglePanel, steerSens } = useStore(useShallow(({ hud, setHud, ...rest }) => rest))
 
   useEffect(() => {
     const { setHud, setPick, setTiles } = useStore.getState()
@@ -44,12 +44,14 @@ export default function App() {
   useEffect(() => world?.setMode(mode), [world, mode])
   useEffect(() => world?.setPilot(pilot), [world, pilot])
 
-  // 도로: 실폭도로 폴리곤, 못 받으면 OSM 중심선 + 추정 폭
+  // 도로: 실폭도로 폴리곤(보도 포함 도로 구역) = 인도 색, 그 위에 OSM 중심선 + 추정 폭 = 아스팔트 차도 + 차선
   useEffect(() => {
-    if (!world || !heightAt) return
-    if (roadAreas.data) world.setLayer('roads', roadAreaMesh(roadAreas.data, heightAt))
-    else if (roadAreas.isError && roads.data) world.setLayer('roads', osmRoadMesh(roads.data, heightAt))
-  }, [world, heightAt, roadAreas.data, roadAreas.isError, roads.data])
+    if (world && heightAt && roadAreas.data) world.setLayer('sidewalks', roadAreaMesh(roadAreas.data, heightAt))
+  }, [world, heightAt, roadAreas.data])
+  useEffect(() => {
+    if (world && heightAt && roads.data) world.setLayer('roads', osmRoadMesh(roads.data, heightAt))
+  }, [world, heightAt, roads.data])
+  useEffect(() => world?.setSteerSens(steerSens), [world, steerSens])
 
   // 모형 건물: 표제부까지 기다렸다가(실패해도 진행) 높이·용도·구조를 반영해 세운다
   const titlesSettled = titles.isSuccess || titles.isError
@@ -58,10 +60,13 @@ export default function App() {
     world.setLayer('buildings', buildingMeshes(buildings.data, titleOf ?? [], heightAt, world.aerialMat, world.maxAniso))
   }, [world, heightAt, buildings.data, titleOf, titlesSettled])
 
-  // 나무: 항공사진 식생에서, 건물 외곽은 피한다
+  // 나무: 항공사진 식생에서, 건물 외곽과 차도(실폭도로 + OSM 차도)는 피한다. 각 데이터는 실패해도 진행
+  const settled = (q) => q.isSuccess || q.isError
   const trees = useMemo(
-    () => (aerial.data && heightAt && (lots || buildings.isError) ? placeTrees(aerial.data, (lots ?? []).map((l) => l.ring), FRAME, heightAt) : null),
-    [aerial.data, heightAt, lots, buildings.isError],
+    () => (aerial.data && heightAt && settled(buildings) && settled(roads) && settled(roadAreas)
+      ? placeTrees(aerial.data, (lots ?? []).map((l) => l.ring), FRAME, heightAt, roadShapes(roadAreas.data, roads.data))
+      : null),
+    [aerial.data, heightAt, lots, buildings.status, roads.data, roads.status, roadAreas.data, roadAreas.status], // eslint-disable-line react-hooks/exhaustive-deps
   )
   useEffect(() => { if (world && trees) world.setLayer('trees', new Group().add(...createTrees(trees))) }, [world, trees])
 
@@ -111,7 +116,14 @@ export default function App() {
     <>
       <div ref={mount} style={{ position: 'fixed', inset: 0 }} />
       <div style={{ ...panel, top: 12, left: 12, maxWidth: 460 }}>
-        <b>대구광역시 수성구 범어동</b>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <b>대구광역시 수성구 범어동</b>
+          <button onClick={noFocus(togglePanel)} title={panelOpen ? '정보창 최소화' : '정보창 펼치기'} aria-label={panelOpen ? '정보창 최소화' : '정보창 펼치기'}
+            style={{ width: 26, height: 22, lineHeight: '18px', padding: 0, font: '700 16px system-ui', border: 0, borderRadius: 4, cursor: 'pointer', background: '#3a3f45', color: '#fff' }}>
+            {panelOpen ? '−' : '+'}
+          </button>
+        </div>
+        {panelOpen && <>
         <div>bbox: {BBOX.west}, {BBOX.south} ~ {BBOX.east}, {BBOX.north}</div>
         <div>지형: {describe(terrain, (t) => `해발 ${t.min.toFixed(0)}~${t.max.toFixed(0)} m (AWS Terrain Tiles)`)}</div>
         <div>실사 3D: {tiles.error ? tiles.error : `타일 ${n(tiles.loaded)}개 (vworld LoD3)`}</div>
@@ -123,6 +135,7 @@ export default function App() {
         <div>교통: {traffic ? `승용차 ${traffic.car} · 버스 ${traffic.bus} · 오토바이 ${traffic.moto}대 · 신호 교차로 ${traffic.signals}곳(신호등 ${traffic.heads}개)` : '불러오는 중…'}</div>
         <div>항공사진: {describe(aerial, (c) => `${c.width}×${c.height}px (vworld 위성영상)`)}</div>
         <div style={{ opacity: 0.7, fontSize: 11 }}>항공사진·3D 건물·실폭도로 © 공간정보 오픈플랫폼(vworld) · 건축물대장 © 국토교통부 · 도로 © OpenStreetMap · 지형 © Mapzen/AWS Terrain Tiles</div>
+        </>}
         <div>
           <button onClick={noFocus(() => setMode('real3d'))} style={btn(mode === 'real3d')}>실사 3D 건물</button>
           <button onClick={noFocus(() => setMode('model'))} style={btn(mode === 'model')}>모형 건물</button>
@@ -131,8 +144,9 @@ export default function App() {
           <button onClick={noFocus(() => setPilot(null))} style={btn(!pilot)}>지도 보기</button>
           <button onClick={noFocus(() => setPilot('drone'))} style={btn(pilot === 'drone')}>드론</button>
           <button onClick={noFocus(() => setPilot('avatar'))} style={btn(pilot === 'avatar')}>아바타</button>
+          <button onClick={noFocus(() => setPilot('car'))} style={btn(pilot === 'car')}>자동차</button>
         </div>
-        {!pilot && <div style={{ opacity: 0.7, fontSize: 12 }}>건물을 클릭하면 건축물대장 정보를 봅니다 · 드론/아바타는 지금 보는 곳에서 시작</div>}
+        {!pilot && <div style={{ opacity: 0.7, fontSize: 12 }}>건물을 클릭하면 건축물대장 정보를 봅니다 · 드론/아바타는 지금 보는 곳에서, 자동차는 가장 가까운 도로에서 시작</div>}
       </div>
       {selected && !pilot && <BuildingInfo {...selected} panel={panel} />}
       {pilot && <Hud panel={panel} pilot={pilot} />}
@@ -166,14 +180,30 @@ function BuildingInfo({ props, title: t, h, floors, panel }) {
 const HELP = {
   drone: 'W/S 전진·후진 · A/D 좌우 이동 · Q/E(←/→) 회전 · Space 상승 · Shift 하강 · 최고 500 km/h',
   avatar: 'W/S 앞뒤 · A/D 옆걸음 · Q/E(←/→) 회전 · Shift 달리기 · Space 점프 · 건물·차에 부딪히면 튕겨남',
+  car: 'W 가속 · S 브레이크/후진 · A/D 조향 · Space 핸드브레이크(드리프트) · Shift 부스터 · 최고 320(부스터 380) km/h',
 }
 function Hud({ panel, pilot }) {
-  const { speed, alt, hits, bump } = useStore((s) => s.hud)
+  const { speed, alt, hits, bump, boost = 0, boosting, drift } = useStore((s) => s.hud)
+  const [steerSens, setSteerSens] = useStore(useShallow((s) => [s.steerSens, s.setSteerSens]))
   return (
     <div style={{ ...panel, bottom: 12, left: '50%', transform: 'translateX(-50%)', textAlign: 'center', background: bump ? 'rgba(160,20,20,.75)' : panel.background }}>
       <div style={{ fontSize: 18, fontWeight: 700 }}>
-        속도 {speed.toFixed(0)} km/h · {pilot === 'drone' ? `고도 ${alt.toFixed(0)} m` : alt > 0.05 ? '점프!' : '지상'} · 충돌 {hits}회{bump ? ' 💥' : ''}
+        속도 {speed.toFixed(0)} km/h · {pilot === 'drone' ? `고도 ${alt.toFixed(0)} m` : pilot === 'car' ? (drift ? 'DRIFT!' : '주행') : alt > 0.05 ? '점프!' : '지상'} · 충돌 {hits}회{bump ? ' 💥' : ''}
       </div>
+      {pilot === 'car' && (
+        <div title="부스터 게이지" style={{ margin: '4px auto', width: 220, height: 8, borderRadius: 4, background: 'rgba(255,255,255,.2)' }}>
+          <div style={{ width: `${boost * 100}%`, height: '100%', borderRadius: 4, background: boosting ? '#4fb3ff' : '#7fd1ff' }} />
+        </div>
+      )}
+      {pilot === 'car' && (
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'center' }}>
+          회전 감도
+          {/* 놓으면 포커스를 뺀다: 남아 있으면 키 입력이 슬라이더로 간다 */}
+          <input type="range" min={0.3} max={2} step={0.1} value={steerSens} style={{ width: 200 }}
+            onChange={(e) => setSteerSens(Number(e.target.value))} onPointerUp={(e) => e.currentTarget.blur()} />
+          {steerSens.toFixed(1)}×
+        </label>
+      )}
       <div style={{ opacity: 0.8 }}>{HELP[pilot]}</div>
     </div>
   )

@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { FRAME, fromMerc, project, clipRing } from './geo.js'
-import { buildingDims, buildingStyle, roadWidth } from './data.js'
+import { buildingDims, buildingStyle, roadWidth, isOneway, laneWidth, ROAD_TOP } from './data.js'
 
 const BAY = 3.2 // 창 한 칸 폭(m)
 
@@ -124,38 +124,90 @@ export function buildingMeshes(features, titles, heightAt, roofMaterial, maxAnis
   return group
 }
 
-// 항공사진 위에 반투명으로 얹어 차선이 비치게 한다
-const roadMaterial = () => new THREE.MeshBasicMaterial({ color: '#30343a', transparent: true, opacity: 0.35, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide })
-const roadMesh = (pos) => new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)), roadMaterial())
+// 도로 면: 인도(실폭도로 전체) < 차도(아스팔트) < 노면표시 순으로 살짝씩 띄우고, polygonOffset 으로 지형과 겹쳐 깜빡이지 않게 한다
+const surface = (pos, col, level, roughness = 0.9) => {
+  const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  if (col) g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+  g.computeVertexNormals()
+  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
+    color: col ? '#fff' : SIDEWALK, vertexColors: !!col, roughness, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -2 * level, polygonOffsetUnits: -2 * level,
+  }))
+  mesh.receiveShadow = true
+  return mesh
+}
+const SIDEWALK = '#b4ab9c' // 보도블록
+// 정점 색은 선형(linear) 값이다: sRGB 로 아스팔트 #3a3c40, 차선 흰색, 중앙선 노랑 #f2b705 정도
+const ASPHALT = [0.04, 0.043, 0.048], WHITE = [0.85, 0.85, 0.82], YELLOW = [0.88, 0.46, 0.01]
+const LIFT = { walk: ROAD_TOP - 0.05, road: ROAD_TOP, mark: ROAD_TOP + 0.03 }
 
-// OSM way 들을 지형 위 띠로 만든다. 긴 구간은 20m 단위로 잘라 지형을 따라가게 한다
+// 차도·차선: OSM 중심선 → 아스팔트 띠 + 노면표시(중앙선 노랑 겹실선, 차선 흰 점선 3m/5m, 가장자리 흰 실선)
 export function osmRoadMesh(ways, heightAt) {
-  const pos = []
-  const at = (e, n, o) => [e, heightAt(e, n) + o, -n]
-  for (const w of ways) {
-    if (!w.geometry) continue
-    const half = roadWidth(w.tags.highway) / 2
-    // out geom(bbox) 는 bbox 밖 노드를 null 로 준다
-    const pts = w.geometry.map((p) => p && project(p.lon, p.lat))
-    for (let i = 0; i < pts.length - 1; i++) {
-      if (!pts[i] || !pts[i + 1]) continue
-      const [x0, n0] = pts[i], [x1, n1] = pts[i + 1]
-      const len = Math.hypot(x1 - x0, n1 - n0) || 1
-      const ox = (-(n1 - n0) / len) * half, on = ((x1 - x0) / len) * half
-      const steps = Math.ceil(len / 20)
-      for (let s = 0; s < steps; s++) {
-        const [ea, na] = [x0 + ((x1 - x0) * s) / steps, n0 + ((n1 - n0) * s) / steps]
-        const [eb, nb] = [x0 + ((x1 - x0) * (s + 1)) / steps, n0 + ((n1 - n0) * (s + 1)) / steps]
-        const a = at(ea + ox, na + on, 0.3), b = at(ea - ox, na - on, 0.3)
-        const c = at(eb + ox, nb + on, 0.3), d = at(eb - ox, nb - on, 0.3)
-        pos.push(...a, ...b, ...c, ...b, ...d, ...c)
-      }
+  const road = { pos: [], col: [] }, mark = { pos: [], col: [] }
+  const put = (out, p, rgb) => { out.pos.push(...p); out.col.push(...rgb) }
+  // 중심선 a→b 를 오른쪽으로 o 만큼 옮긴 폭 w 띠의 [t0, t1] 구간. 10m 마다 끊어 지형을 따라간다
+  const band = (out, [ae, an], [be, bn], o, w, lift, rgb, t0 = 0, t1 = 1) => {
+    const len = Math.hypot(be - ae, bn - an) || 1
+    const re = (bn - an) / len, rn = -(be - ae) / len // 진행 방향 오른쪽 단위벡터
+    const at = (t, side) => {
+      const e = ae + (be - ae) * t + re * (o + side), n = an + (bn - an) * t + rn * (o + side)
+      return [e, heightAt(e, n) + lift, -n]
+    }
+    const steps = Math.max(1, Math.ceil(((t1 - t0) * len) / 10))
+    for (let k = 0; k < steps; k++) {
+      const ta = t0 + ((t1 - t0) * k) / steps, tb = t0 + ((t1 - t0) * (k + 1)) / steps
+      const q = [at(ta, -w / 2), at(ta, w / 2), at(tb, -w / 2), at(tb, w / 2)]
+      for (const i of [0, 1, 2, 1, 3, 2]) put(out, q[i], rgb) // 위에서 봐서 반시계 → 법선이 위
     }
   }
-  return roadMesh(pos)
+  // 꺾이는 곳·교차로의 빈틈을 메우는 원판
+  const disc = ([e, n], r) => {
+    const p = (a) => [e + Math.cos(a) * r, heightAt(e + Math.cos(a) * r, n + Math.sin(a) * r) + LIFT.road, -(n + Math.sin(a) * r)]
+    const c = [e, heightAt(e, n) + LIFT.road, -n]
+    for (let k = 0; k < 12; k++) {
+      put(road, c, ASPHALT); put(road, p((k / 12) * Math.PI * 2), ASPHALT); put(road, p(((k + 1) / 12) * Math.PI * 2), ASPHALT)
+    }
+  }
+  for (const w of ways) {
+    if (w.type !== 'way' || !w.geometry) continue
+    const width = roadWidth(w.tags.highway), oneway = isOneway(w.tags), lw = laneWidth(width, oneway)
+    // 차선 위치(중심선 기준 오른쪽 +): [오프셋, 폭, 색, 점선?]
+    const lines = []
+    if (width >= 6) { // 골목(서비스·미분류 좁은 길)에는 차선이 없다
+      const edge = width / 2 - 0.3
+      lines.push([edge, 0.15, WHITE, false], [-edge, 0.15, WHITE, false])
+      if (oneway) for (let o = -width / 2 + lw; o < width / 2 - 0.5; o += lw) lines.push([o, 0.15, WHITE, true])
+      else {
+        lines.push([0.12, 0.12, YELLOW, false], [-0.12, 0.12, YELLOW, false])
+        for (let o = lw; o < width / 2 - 0.5; o += lw) lines.push([o, 0.15, WHITE, true], [-o, 0.15, WHITE, true])
+      }
+    }
+    // out geom(bbox) 는 bbox 밖 노드를 null 로 준다 → 끊긴 곳에서 나눈다
+    const pts = w.geometry.map((p) => p && project(p.lon, p.lat))
+    let dist = 0 // 점선 위상용 누적 거리
+    pts.forEach((p, i) => { if (p) disc(p, width / 2) })
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1]
+      if (!a || !b) { dist = 0; continue }
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+      if (len < 0.01) continue
+      band(road, a, b, 0, width, LIFT.road, ASPHALT)
+      for (const [o, lwid, rgb, dashed] of lines) {
+        if (!dashed) { band(mark, a, b, o, lwid, LIFT.mark, rgb); continue }
+        for (let d = Math.floor(dist / 8) * 8; d < dist + len; d += 8) { // 3m 칠하고 5m 비운다
+          const t0 = Math.max(0, (d - dist) / len), t1 = Math.min(1, (d + 3 - dist) / len)
+          if (t1 > t0) band(mark, a, b, o, lwid, LIFT.mark, rgb, t0, t1)
+        }
+      }
+      dist += len
+    }
+  }
+  const group = new THREE.Group()
+  group.add(surface(road.pos, road.col, 2), surface(mark.pos, mark.col, 3, 0.6))
+  return group
 }
 
-// 실폭도로 폴리곤(EPSG:4326) → bbox 로 자르고 삼각분할 → 긴 변을 15m 이하로 쪼개 지형에 얹는다
+// 인도: 실폭도로 폴리곤(EPSG:4326, 보도 포함 도로 구역 전체) → bbox 로 자르고 삼각분할 → 긴 변을 15m 이하로 쪼개 지형에 얹는다
 export function roadAreaMesh(features, heightAt) {
   const pos = []
   const split = (a, b, c) => {
@@ -166,7 +218,7 @@ export function roadAreaMesh(features, heightAt) {
       else { const d = c.clone().lerp(a, 0.5); split(a, b, d); split(d, b, c) }
       return
     }
-    for (const p of [a, b, c]) pos.push(p.x, heightAt(p.x, p.y) + 0.25, -p.y)
+    for (const p of [a, b, c]) pos.push(p.x, heightAt(p.x, p.y) + LIFT.walk, -p.y)
   }
   // 로컬 좌표로 바꿔 자르고, 닫는 점·연속 중복점을 뺀다
   const local = (ring) => clipRing(ring.map(([lon, lat]) => project(lon, lat)))
@@ -181,7 +233,25 @@ export function roadAreaMesh(features, heightAt) {
       for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(contour, hs)) split(all[a], all[b], all[c])
     }
   }
-  return roadMesh(pos)
+  return surface(pos, null, 1)
+}
+
+// 나무를 피할 차도 모양(로컬 좌표): 실폭도로 링 + OSM 차도 중심선(끊긴 곳에서 나눔)
+export function roadShapes(areas = [], elements = []) {
+  const rings = areas.flatMap((f) => polygonsOf(f.geometry).flatMap(([outer]) => [outer.map(([lon, lat]) => project(lon, lat))]))
+  const lines = []
+  for (const w of elements) {
+    if (w.type !== 'way' || !w.geometry) continue
+    let pts = []
+    for (const g of [...w.geometry, null]) {
+      if (g) pts.push(project(g.lon, g.lat))
+      else {
+        if (pts.length > 1) lines.push({ pts, width: roadWidth(w.tags.highway) })
+        pts = []
+      }
+    }
+  }
+  return { rings, lines }
 }
 
 // 선택한 건물 외곽선(바닥·지붕 테두리 + 모서리 기둥). 3D 타일에 가려지지 않게 깊이 테스트를 끈다

@@ -9,6 +9,8 @@ import { BBOX, CENTER, FRAME } from './geo.js'
 import { stepDrone, createDroneMesh } from './drone.js'
 import { stepAvatar, createAvatarMesh } from './avatar.js'
 import { collide } from './collide.js'
+import { stepCar, createCarMesh, TOP } from './car.js'
+import { ROAD_TOP } from './data.js'
 
 // vworld 3D 지도의 "3차원 입체모형(LoD3)" — 텍스처 입힌 실사 건물, 3D Tiles(b3dm, Draco + KTX2). 키 없이 CORS 허용
 // LoD4(TG9ENA)가 더 정밀하지만 범어동은 35%만 있어서, 97%를 덮는 LoD3 를 쓴다
@@ -131,16 +133,49 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
   scene.add(tiles.group)
 
   let heightAt = () => 0
-  window.__dbg = { renderer, sun, camera, controls, tiles, scene, layers, h: (e, n) => heightAt(e, n) } // TEMP
 
-  // ── 조종: 드론 또는 아바타 (pilot = null | 'drone' | 'avatar')
+  // ── 조종: 드론 · 아바타 · 자동차 (pilot = null | 'drone' | 'avatar' | 'car')
   const UP = THREE.Object3D.DEFAULT_UP
   const drone = createDroneMesh()
   const avatar = createAvatarMesh()
-  drone.group.visible = avatar.group.visible = false
-  scene.add(drone.group, avatar.group)
+  const car = createCarMesh()
+  drone.group.visible = avatar.group.visible = car.group.visible = false
+  scene.add(drone.group, avatar.group, car.group, car.smoke)
   const state = { pos: new THREE.Vector3(), vel: new THREE.Vector3(), yaw: 0, onGround: true, stun: 0 }
-  const BODY = { drone: { r: 0.8, h: 0.5, cam: [0, 2.2, 6.5], look: 0.8 }, avatar: { r: 0.35, h: 1.8, cam: [0, 2.4, 5.5], look: 1.5 } }
+  // r·h: 충돌 원기둥, probes: 앞뒤로 몇 m 에서 충돌을 볼지(긴 차체), bounce: 반발계수, cam: 3인칭 카메라 위치
+  const BODY = {
+    drone: { r: 0.8, h: 0.5, probes: [0], bounce: 0.5, cam: [0, 2.2, 6.5], look: 0.8 },
+    avatar: { r: 0.35, h: 1.8, probes: [0], bounce: 0.5, cam: [0, 2.4, 5.5], look: 1.5 },
+    car: { r: 1.0, h: 1.3, probes: [-1.3, 1.3], bounce: 0.35, cam: [0, 2.0, 6.6], look: 1.0 },
+  }
+  let camYaw = 0, steerSens = 1
+  const prev = new THREE.Vector3()
+  // 실사 3D 모드의 벽: GIS 건물 외곽은 실사 타일과 어긋나는 곳이 있어(철거·신축·누락) '안 보이는 벽'이 생긴다.
+  // 그래서 이 모드에선 보이는 타일 메시에 이번 프레임 이동 방향으로 광선을 쏴서 부딪힌다. GIS 외곽은 모형 모드에서만 쓴다
+  const NONE = new Map()
+  const wallRay = new THREE.Raycaster()
+  wallRay.firstHitOnly = true
+  const nm = new THREE.Matrix3(), wn = new THREE.Vector3(), wd = new THREE.Vector3(), wo = new THREE.Vector3()
+  const wallHit = (reach, y) => {
+    const step = Math.hypot(state.pos.x - prev.x, state.pos.z - prev.z)
+    if (step < 1e-4) return null
+    let best = null
+    for (const a of [0, 0.45, -0.45]) { // 정면 + 양쪽 모서리
+      wd.set(state.pos.x - prev.x, 0, state.pos.z - prev.z).divideScalar(step).applyAxisAngle(UP, a)
+      wallRay.set(wo.set(prev.x, y, prev.z), wd)
+      wallRay.far = reach + step // 이전 위치에서 쏴서 빠른 속도로 벽을 뚫고 지나가지 않게
+      const h = wallRay.intersectObject(tiles.group, true)[0]
+      if (!h?.face) continue
+      wn.copy(h.face.normal).applyMatrix3(nm.getNormalMatrix(h.object.matrixWorld)).normalize()
+      if (Math.abs(wn.y) > 0.6) continue // 지붕·바닥처럼 누운 면은 벽이 아니다
+      wn.setY(0).normalize()
+      const cos = wn.dot(wd)
+      if (cos > 0) wn.negate()
+      const depth = (reach + step - h.distance) * Math.abs(cos) * Math.cos(a)
+      if (depth > 0 && (!best || depth > best.depth)) best = { ne: wn.x, nn: -wn.z, depth, ve: 0, vn: 0 }
+    }
+    return best
+  }
   const keys = new Set()
   let pilot = null
   let colliders = new Map()
@@ -154,7 +189,10 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
     keys.clear()
     drone.group.visible = kind === 'drone'
     avatar.group.visible = kind === 'avatar'
+    car.group.visible = kind === 'car'
     controls.enabled = !kind
+    camera.fov = 45
+    camera.updateProjectionMatrix()
     if (!kind) return
     if (!was) {
       const dir = controls.target.clone().sub(camera.position)
@@ -165,8 +203,16 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
     state.vel.set(0, 0, 0)
     state.stun = 0
     state.onGround = true
+    Object.assign(state, { steer: 0, boost: 1, boosting: false, drifting: false, slip: 0 })
+    // 자동차는 가장 가까운 도로 위, 도로 방향으로 세운다
+    const road = kind === 'car' && traffic?.nearestRoad(state.pos.x, -state.pos.z)
+    if (road) {
+      state.pos.set(road.e, heightAt(road.e, road.n), -road.n)
+      state.yaw = road.yaw
+    }
+    camYaw = state.yaw
     // 아바타가 건물 안에서 시작하면 가장 가까운 벽 밖으로 꺼낸다
-    if (kind === 'avatar') for (let i = 0; i < 10; i++) {
+    if (kind === 'avatar' || (kind === 'car' && !road)) for (let i = 0; i < 10; i++) {
       const c = collide([state.pos.x, -state.pos.z], BODY.avatar.r, state.pos.y, BODY.avatar.h, colliders)
       if (!c) break
       state.pos.x += c.ne * (c.depth + 0.2)
@@ -219,18 +265,28 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
     if (pilot) {
       const ground = heightAt(state.pos.x, -state.pos.z)
       const input = { fwd: k('KeyW', 'ArrowUp') - k('KeyS', 'ArrowDown'), side: k('KeyD') - k('KeyA'), turn: k('KeyQ', 'ArrowLeft') - k('KeyE', 'ArrowRight') }
-      if (pilot === 'drone') stepDrone(state, { ...input, up: k('Space') - k('ShiftLeft', 'ShiftRight') }, dt, ground)
-      else stepAvatar(state, { ...input, run: !!k('ShiftLeft', 'ShiftRight'), jump: !!k('Space') }, dt, ground)
+      const shift = !!k('ShiftLeft', 'ShiftRight'), space = !!k('Space')
+      prev.copy(state.pos)
+      if (pilot === 'drone') stepDrone(state, { ...input, up: space - shift }, dt, ground)
+      else if (pilot === 'avatar') stepAvatar(state, { ...input, run: shift, jump: space }, dt, ground)
+      else stepCar(state, { throttle: k('KeyW', 'ArrowUp'), brake: k('KeyS', 'ArrowDown'), steer: k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), handbrake: space, boost: shift, sens: steerSens }, dt, ground)
       // 충돌: 겹친 만큼 밀어내고, 다가가던 속도를 반대로 튕겨낸다(상대속도 기준이라 달려오는 차에 치여도 튕긴다)
       const body = BODY[pilot]
-      const hit = collide([state.pos.x, -state.pos.z], body.r, state.pos.y, body.h, colliders, traffic?.circles() ?? [])
+      const others = traffic?.circles() ?? []
+      const real = mode === 'real3d'
+      let hit = real ? wallHit(body.r + Math.max(...body.probes.map(Math.abs)), state.pos.y + Math.min(body.h * 0.6, 1)) : null
+      for (const o of body.probes) {
+        const pe = state.pos.x - Math.sin(state.yaw) * o, pn = -(state.pos.z - Math.cos(state.yaw) * o)
+        const h = collide([pe, pn], body.r, state.pos.y, body.h, real ? NONE : colliders, others)
+        if (h && (!hit || h.depth > hit.depth)) hit = h
+      }
       if (hit) {
         const nx = hit.ne, nz = -hit.nn // 로컬 북 → 월드 -z
         state.pos.x += nx * hit.depth
         state.pos.z += nz * hit.depth
         const rel = (state.vel.x - hit.ve) * nx + (state.vel.z + hit.vn) * nz // < 0 이면 서로 다가가는 중
         if (rel < 0) {
-          const out = -rel * 1.5 + 2.5 // 반발 + 최소 튕김
+          const out = -rel * (1 + body.bounce) + 2.5 // 반발 + 최소 튕김
           state.vel.x += nx * out
           state.vel.z += nz * out
           if (pilot === 'avatar') {
@@ -249,13 +305,26 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
         drone.group.position.copy(state.pos)
         drone.group.rotation.set(tilt(-(state.vel.x * sin + state.vel.z * cos)) + jit(), state.yaw, tilt(state.vel.x * cos - state.vel.z * sin) + jit())
         drone.rotors.forEach((r, i) => (r.rotation.y += (i % 2 ? 1 : -1) * 70 * dt))
-      } else {
+      } else if (pilot === 'avatar') {
         avatar.group.position.copy(state.pos)
         avatar.group.rotation.set(jit() * 0.8, state.yaw, jit() * 0.8)
         avatar.pose(state)
+      } else {
+        // 차체: 옆미끄럼 쪽으로 살짝 기울고(롤), 부딪히면 흔들린다
+        const roll = THREE.MathUtils.clamp((state.vel.x * cos - state.vel.z * sin) * 0.012, -0.08, 0.08)
+        car.group.position.copy(state.pos).setY(state.pos.y + ROAD_TOP) // 도로 면 위
+        car.group.rotation.set(jit() * 0.3, state.yaw, roll + jit() * 0.3)
+        car.pose(state, dt)
+        // 속도·부스터에 따라 시야각을 넓혀 속도감을 준다
+        const fov = 45 + Math.min(1, state.vel.length() / TOP) * 14 + (state.boosting ? 8 : 0)
+        camera.fov += (fov - camera.fov) * (1 - Math.exp(-4 * dt))
+        camera.updateProjectionMatrix()
       }
-      // 뒤에서 따라가는 카메라 + 충돌 흔들림
-      chase.set(...body.cam).applyAxisAngle(UP, state.yaw).add(state.pos)
+      // 뒤에서 따라가는 3인칭 카메라 + 충돌 흔들림. 자동차는 카메라가 차 방향을 늦게 따라가 드리프트하는 옆모습이 보인다
+      let dy = state.yaw - camYaw
+      dy = Math.atan2(Math.sin(dy), Math.cos(dy))
+      camYaw = pilot === 'car' ? camYaw + dy * (1 - Math.exp(-3.5 * dt)) : state.yaw
+      chase.set(...body.cam).applyAxisAngle(UP, camYaw).add(state.pos)
       camera.position.lerp(chase, 1 - Math.exp(-10 * dt))
       camera.position.y = Math.max(camera.position.y, heightAt(camera.position.x, -camera.position.z) + 1.5)
       camera.lookAt(look.copy(state.pos).setY(state.pos.y + body.look))
@@ -263,7 +332,7 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
       if (t - hudAt > 100) { // 상태 갱신은 초당 10번이면 충분 (React 리렌더 비용)
         hudAt = t
         const speed = (pilot === 'drone' ? state.vel.length() : Math.hypot(state.vel.x, state.vel.z)) * 3.6
-        onHud({ speed, alt: state.pos.y - ground, hits, bump: shake > 0.15 })
+        onHud({ speed, alt: state.pos.y - ground, hits, bump: shake > 0.15, boost: state.boost, boosting: state.boosting, drift: state.drifting })
       }
     } else {
       // 회전 중심은 지면 위, 카메라는 지면 아래로 못 들어가게
@@ -272,7 +341,7 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
       camera.position.y = Math.max(camera.position.y, heightAt(camera.position.x, -camera.position.z) + 2)
     }
     // 차량은 길 위의 아바타(또는 낮게 뜬 드론) 앞에서 멈춘다
-    const low = pilot === 'avatar' || (pilot === 'drone' && state.pos.y - heightAt(state.pos.x, -state.pos.z) < 3)
+    const low = pilot === 'avatar' || pilot === 'car' || (pilot === 'drone' && state.pos.y - heightAt(state.pos.x, -state.pos.z) < 3)
     traffic?.update(dt, t / 1000, low ? [{ e: state.pos.x, n: -state.pos.z }] : [])
     if (tiles.group.visible) {
       camera.updateMatrixWorld()
@@ -289,9 +358,9 @@ export function createWorld(el, { onHud, onPick, onTiles }) {
     setTraffic(t) {
       setLayer('traffic', t?.group ?? null)
       traffic = t
-      window.__dbg.traffic = t // TEMP
     },
     setColliders: (grid) => { colliders = grid },
+    setSteerSens: (v) => { steerSens = v },
     setMode: (m) => { mode = m; applyMode() },
     setAerial(canvas) {
       const tex = new THREE.CanvasTexture(canvas)

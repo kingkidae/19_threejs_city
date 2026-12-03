@@ -36,6 +36,19 @@ test('clipRing: 사각형으로 자르고, 밖은 비운다', async () => {
   assert.equal(clipRing(sq, [100, 100, 10, 10]).length, 0)
 })
 
+test('toGround: 건물 크기 솟음은 깎고, 넓은 언덕은 남긴다', async () => {
+  const { toGround } = await import('./geo.js')
+  const w = 60, h = 60
+  const d = new Float32Array(w * h).fill(50)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (x >= 10 && x < 14 && y >= 10 && y < 14) d[y * w + x] = 80 // 30m 폭 건물 (+30m)
+    d[y * w + x] += 40 * Math.exp(-((x - 40) ** 2 + (y - 40) ** 2) / 200) // 반경 ~100m 언덕 (+40m)
+  }
+  const g = toGround(d, w, h, 6, 4)
+  assert.ok(Math.abs(g[12 * w + 12] - 50) < 1, `건물 자리 ${g[12 * w + 12]}`)
+  assert.ok(g[40 * w + 40] - 50 > 25, `언덕 꼭대기 ${g[40 * w + 40]}`)
+})
+
 test('inRing: 안/밖 판정', async () => {
   const { inRing } = await import('./geo.js')
   const sq = [[0, 0], [10, 0], [10, 10], [0, 10]]

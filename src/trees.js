@@ -7,8 +7,11 @@ const MAX_TREES = 60000
 // 식생 판별: 초록 비율이 높고 너무 밝지 않은 픽셀(밝은 잔디·인조잔디 제외)
 export const isTree = (r, g, b) => g > r && g > b && g / (r + g + b + 1) > 0.37 && r + g + b > 50 && r + g + b < 360
 
+const CROWN = 3 // m, 차도에서 띄울 수관 여유
+
 // 항공사진(aerial 캔버스 = bbox) 에서 나무 위치를 뽑는다. footprints: 로컬 좌표 링 배열(건물 위에는 심지 않음)
-export function placeTrees(aerial, footprints, [w0, s0, W, H], heightAt) {
+// roads: { rings: 실폭도로 링[], lines: [{ pts, width }] OSM 차도 } — 차도와 겹치는 나무도 심지 않는다
+export function placeTrees(aerial, footprints, [w0, s0, W, H], heightAt, roads = { rings: [], lines: [] }) {
   const cw = Math.round(W / 2), ch = Math.round(H / 2) // 2m/px 로 축소해서 판별
   const c = document.createElement('canvas')
   c.width = cw
@@ -24,6 +27,20 @@ export function placeTrees(aerial, footprints, [w0, s0, W, H], heightAt) {
   for (const ring of footprints) ring.forEach(([e, n], i) => ctx[i ? 'lineTo' : 'moveTo'](((e - w0) / W) * cw, (1 - (n - s0) / H) * ch))
   ctx.fill('evenodd')
   ctx.stroke()
+  // 차도: 실폭 폴리곤은 채우고 테두리를 수관 여유만큼, OSM 중심선은 차로폭 + 양쪽 여유로 긋는다 (1px = 2m)
+  const at = ([e, n]) => [((e - w0) / W) * cw, (1 - (n - s0) / H) * ch]
+  ctx.lineJoin = ctx.lineCap = 'round'
+  ctx.beginPath()
+  for (const ring of roads.rings) ring.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](...at(p)))
+  ctx.fill('nonzero')
+  ctx.lineWidth = CROWN
+  ctx.stroke()
+  for (const { pts, width } of roads.lines) {
+    ctx.beginPath()
+    pts.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](...at(p)))
+    ctx.lineWidth = (width + CROWN * 2) / 2
+    ctx.stroke()
+  }
   const mask = ctx.getImageData(0, 0, cw, ch).data
 
   const out = []

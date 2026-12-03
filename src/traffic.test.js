@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Vector3 } from 'three'
 import { CENTER } from './geo.js'
-import { buildGraph, lightFor, stepVehicles, posOf, KINDS, signalOn, stopLine } from './traffic.js'
+import { buildGraph, lightFor, stepVehicles, posOf, KINDS, signalOn, stopLine, nearestRoad } from './traffic.js'
 import { makeColliders, collide } from './collide.js'
 import { stepAvatar, WALK, RUN } from './avatar.js'
 
@@ -93,4 +93,11 @@ test('아바타: 걷기·달리기 속도, 점프 후 착지, 충돌 직후엔 �
   s.stun = 0.4
   stepAvatar(s, { fwd: 1, side: 0, turn: 0, run: true, jump: false }, 1 / 60)
   assert.ok(s.vel.z > 4) // 앞으로 가려 해도 뒤로 밀려난다
+})
+
+test('자동차 출발점: 가장 가까운 도로의 우측 차로, 그 차로 진행 방향', () => {
+  const g = buildGraph(cross)
+  const r = nearestRoad(g, 100, 6) // 동쪽 도로 북쪽 가장자리 근처 → 서쪽으로 가는 차로(우측통행)
+  assert.ok(r.n > 0 && r.n < 7.5 && Math.abs(r.e - 100) < 1) // 15m 도로의 북쪽 절반(서행 방향 차로들) 안
+  assert.ok(Math.abs(r.yaw - Math.PI / 2) < 1e-6) // 앞(-z)이 서쪽을 향한다
 })
